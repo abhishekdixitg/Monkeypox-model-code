@@ -1,0 +1,14 @@
+{
+  "data_source": "data/data-table.csv",
+  "train_months": 32,
+  "test_months": 17,
+  "train_range": "2022-05-01 \u2013 2024-12-01",
+  "test_range": "2025-01-01 \u2013 2026-05-01",
+  "reporting_scale": 0.00057077573255623,
+  "test_mape": {
+    "ODE_calibrated": 54.58215128808438,
+    "Pure_ANN": 45.93546711503298,
+    "BIDT": 61.227227699270735
+  },
+  "r0": 23.458612928417885
+}

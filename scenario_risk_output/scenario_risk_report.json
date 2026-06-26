@@ -1,0 +1,76 @@
+{
+  "n_scenarios": 300,
+  "r0_baseline": 23.458612928417885,
+  "risk_thresholds": [
+    {
+      "label": "very low",
+      "lower": 0.0,
+      "upper": 0.5
+    },
+    {
+      "label": "low",
+      "lower": 0.5,
+      "upper": 1.0
+    },
+    {
+      "label": "middle",
+      "lower": 1.0,
+      "upper": 1.5
+    },
+    {
+      "label": "high",
+      "lower": 1.5,
+      "upper": 2.5
+    },
+    {
+      "label": "very high",
+      "lower": 2.5,
+      "upper": null
+    }
+  ],
+  "historical_last_month": {
+    "date": "2024-12-01T00:00:00",
+    "month_label": "2024-12",
+    "day": 960.5,
+    "very low": 0.0,
+    "very low_pct": 0.0,
+    "low": 0.0,
+    "low_pct": 0.0,
+    "middle": 0.0,
+    "middle_pct": 0.0,
+    "high": 0.0,
+    "high_pct": 0.0,
+    "very high": 1.0,
+    "very high_pct": 100.0
+  },
+  "forward_first_month": {
+    "date": "2025-01-01T00:00:00",
+    "month_label": "2025-01",
+    "day": 991.5,
+    "very low": 0.0,
+    "very low_pct": 0.0,
+    "low": 0.0,
+    "low_pct": 0.0,
+    "middle": 0.0,
+    "middle_pct": 0.0,
+    "high": 0.0033333333333333335,
+    "high_pct": 0.33333333333333337,
+    "very high": 0.9966666666666667,
+    "very high_pct": 99.66666666666667
+  },
+  "forward_last_month": {
+    "date": "2026-05-01T00:00:00",
+    "month_label": "2026-05",
+    "day": 1476.0,
+    "very low": 0.0,
+    "very low_pct": 0.0,
+    "low": 0.0,
+    "low_pct": 0.0,
+    "middle": 0.0,
+    "middle_pct": 0.0,
+    "high": 0.0,
+    "high_pct": 0.0,
+    "very high": 1.0,
+    "very high_pct": 100.0
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "extrapolation_train_through": "2024-12-01",
+  "gap_pooled_rmse": 506173.2791601508,
+  "ic_mean_abs_relative_error_pct": 441.27660845652736,
+  "withheld_months": 17
+}
