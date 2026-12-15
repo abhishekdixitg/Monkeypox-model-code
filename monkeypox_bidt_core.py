@@ -220,7 +220,10 @@ def calibrate_monthly_mapping(params, ic, t, y, month_df):
     return {"reporting_scale": scale, "mse": float(result.fun)}
 
 
-def calibrate_ode_to_monthly(params, ic, t_end, train_df):
+BETA_LOG_BOUND = 3.0  # calibration multipliers for beta1-beta3 lie in [exp(-3), exp(3)]
+
+
+def calibrate_ode_to_monthly(params, ic, t_end, train_df, beta_log_bound=BETA_LOG_BOUND):
     """Jointly calibrate transmission scale factors and reporting on train months."""
     from scipy.optimize import minimize
 
@@ -247,10 +250,17 @@ def calibrate_ode_to_monthly(params, ic, t_end, train_df):
         return float(np.mean((np.log10(pred) - np.log10(obs)) ** 2))
 
     x0 = [0.0, 0.0, 0.0, np.log(1e-5)]
-    bounds = [(-3.0, 3.0), (-3.0, 3.0), (-3.0, 3.0), (-25.0, 5.0)]
+    b = float(beta_log_bound)
+    bounds = [(-b, b), (-b, b), (-b, b), (-25.0, 5.0)]
     result = minimize(objective, x0, method="L-BFGS-B", bounds=bounds)
     params_cal, scale, t, y, _ = simulate_with(result.x)
+    multipliers = {k: float(np.exp(v)) for k, v in zip(["beta1", "beta2", "beta3"], result.x[:3])}
+    at_bound = [k for k, v in zip(["beta1", "beta2", "beta3"], result.x[:3]) if abs(abs(v) - b) < 1e-6]
+    if at_bound:
+        print(f"  WARNING: calibration multiplier(s) at bound exp(+/-{b:g}): {at_bound}")
     return {
+        "beta_multipliers": multipliers,
+        "beta_multipliers_at_bound": at_bound,
         "params": params_cal,
         "reporting_scale": scale,
         "t": t,
@@ -653,42 +663,48 @@ def predict_cases(model, sx, sy, params, baseline, reporting_scale, t_query):
     return model_cumulative_cases(np.asarray(t_query), y, reporting_scale, baseline)
 
 
-def compute_r0(params, ic):
-    """Baseline reproduction number at disease-free composition."""
+def compute_r0_components(params, ic=None):
+    """Next-generation-matrix components of R0 at the disease-free equilibrium.
+
+    Rodents infect humans but humans do not infect rodents, so the next-generation
+    matrix is block-triangular and R0 = max(R0_human, R0_rodent), where
+    R0_human = direct human-to-human term + environmental (human shedding) term.
+    """
     k3 = params["alpha_h"] + params["mu_h"]
     k4 = (
         params["sigma_h1"] + params["gamma_h1"] + params["pi_h"]
         + params["mu_h"] + params["delta_h1"]
     )
-    human = (1 - params["theta"]) * params["beta1"] / k3 * params["alpha_h"] / k4
+    k8 = params["alpha_r"] + params["mu_r"]
+    k9 = params["mu_r"] + params["delta_r"]
+    direct = (1 - params["theta"]) * params["beta1"] / k3 * params["alpha_h"] / k4
     env = params["beta3"] * params["omega_1"] / (params["mu_e"] * k3) * params["alpha_h"] / k4
-    return float(max(human + env, 0.01))
+    rodent = params["beta4"] * params["alpha_r"] / (k8 * k9)
+    human = direct + env
+    return {
+        "R0_human_direct": float(direct),
+        "R0_human_environmental": float(env),
+        "R0_human": float(human),
+        "R0_rodent": float(rodent),
+        "R0": float(max(human, rodent)),
+    }
 
 
-def calculate_rt(y, params, ic):
-    """Time-varying effective reproduction index for scenario risk classification."""
-    r0 = compute_r0(params, ic)
-    Sh = np.maximum(y[:, 0], 1.0)
-    Ih = np.maximum(y[:, 3], 0.0)
-    Ir = np.maximum(y[:, 10], 0.0)
-    Ce = np.maximum(y[:, 11], 0.0)
+def compute_r0(params, ic=None):
+    """Basic reproduction number R0 = max(R0_human, R0_rodent)."""
+    return max(compute_r0_components(params, ic)["R0"], 0.01)
+
+
+def calculate_rt(y, params, ic=None):
+    """Effective reproduction number for human transmission, R_t = R0_human * S_h(t) / N_h(t).
+
+    Used for scenario risk classification. The rodent reservoir is excluded because
+    it does not feed back from human cases (block-triangular next-generation matrix).
+    """
+    r0_h = compute_r0_components(params, ic)["R0_human"]
+    Sh = np.maximum(y[:, 0], 0.0)
     Nh = np.maximum(np.sum(y[:, :8], axis=1), 1.0)
-    Nr = np.maximum(np.sum(y[:, 8:11], axis=1), 1.0)
-
-    beta_eff = (
-        (1 - params["theta"]) * (params["beta1"] * Ih / Nh + params["beta2"] * Ir / Nr)
-        + params["beta3"] * Ce / Nh
-    )
-
-    Nh0 = max(float(np.sum(ic[:8])), 1.0)
-    Nr0 = max(float(np.sum(ic[8:11])), 1.0)
-    beta_ref = (
-        (1 - params["theta"])
-        * (params["beta1"] * ic[3] / Nh0 + params["beta2"] * ic[10] / Nr0)
-        + params["beta3"] * ic[11] / Nh0
-    )
-
-    return r0 * (Sh / max(ic[0], 1.0)) * (beta_eff / max(beta_ref, 1e-12))
+    return r0_h * Sh / Nh
 
 
 def classify_risk(rt):
@@ -698,9 +714,10 @@ def classify_risk(rt):
     return "very high"
 
 
-def classify_risk_array(rt_values):
+def classify_risk_array(rt_values, thresholds=None):
+    thresholds = RISK_THRESHOLDS if thresholds is None else thresholds
     labels = np.full(np.asarray(rt_values).shape, "very high", dtype=object)
-    for low, high, label in RISK_THRESHOLDS:
+    for low, high, label in thresholds:
         mask = (rt_values >= low) & (rt_values < high)
         labels[mask] = label
     return labels
