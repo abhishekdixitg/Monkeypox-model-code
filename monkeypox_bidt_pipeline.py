@@ -38,6 +38,7 @@ from monkeypox_bidt_core import (
     calibrate_ode_to_monthly,
     classify_risk_array,
     compute_r0,
+    compute_r0_components,
     fit_state_scaler,
     get_initial_condition,
     get_params,
@@ -62,6 +63,19 @@ OUT_RISK = ROOT / "scenario_risk_output"
 OUT_SUPP = ROOT / "supplementary_computational_check"
 
 N_SCENARIOS = 300
+SENSITIVITY_RELATIVE_SDS = [0.06, 0.12, 0.25]
+SENSITIVITY_BETA_LOG_BOUNDS = [1.0, 2.0, 3.0, 5.0]
+ALTERNATIVE_RISK_THRESHOLDS = {
+    "baseline": RISK_THRESHOLDS,
+    "narrow": [
+        (0.0, 0.5, "very low"), (0.5, 1.0, "low"), (1.0, 1.25, "middle"),
+        (1.25, 2.0, "high"), (2.0, np.inf, "very high"),
+    ],
+    "wide": [
+        (0.0, 0.75, "very low"), (0.75, 1.0, "low"), (1.0, 2.0, "middle"),
+        (2.0, 3.0, "high"), (3.0, np.inf, "very high"),
+    ],
+}
 
 
 def mape(y_true, y_pred):
@@ -151,6 +165,72 @@ def compute_ensemble_risk_fractions(times, rt_scenarios):
             row[band] = float(np.mean(labels == band))
         rows.append(row)
     return pd.DataFrame(rows)
+
+
+def run_rt_ensemble(params, ic, t_all, relative_sd=0.12, seed=42):
+    np.random.seed(seed)
+    rt_scenarios = []
+    for _ in range(N_SCENARIOS):
+        p_s = perturb_parameters(params, relative_sd=relative_sd)
+        y0 = perturb_initial_state(ic)
+        y_s = rk4_solver(monkeypox_ode, y0, t_all, p_s)
+        rt_scenarios.append(calculate_rt(y_s, p_s, ic))
+    return np.asarray(rt_scenarios)
+
+
+def rt_at_last_month(month_df, t_dense, rt_scenarios):
+    t_mid = float(month_df["day"].values[-1])
+    return np.array([float(np.interp(t_mid, t_dense, r)) for r in rt_scenarios])
+
+
+def rt_quantiles(month_df, t_dense, rt_scenarios):
+    rt = rt_at_last_month(month_df, t_dense, rt_scenarios)
+    q = np.percentile(rt, [2.5, 25, 50, 75, 97.5])
+    return dict(zip(["p2.5", "p25", "median", "p75", "p97.5"], [float(v) for v in q]))
+
+
+def band_fractions_pct(rt, thresholds):
+    labels = classify_risk_array(rt, thresholds)
+    return {band: float(100.0 * np.mean(labels == band)) for band in RISK_LABEL_ORDER}
+
+
+def run_risk_sensitivity(params_table3, params_cal, ic, train_df, fwd_df, t_end, t_all, rt_baseline):
+    """Sensitivity of the final-month risk classification to perturbation spread,
+    band thresholds, and calibration bounds on the transmission multipliers."""
+    print("\n=== Tier 3b: Risk classification sensitivity ===")
+    month = pd.Timestamp(fwd_df["date"].values[-1]).strftime("%Y-%m")
+    rows = []
+    for sd in SENSITIVITY_RELATIVE_SDS:
+        rt_sc = rt_baseline if sd == 0.12 else run_rt_ensemble(params_cal, ic, t_all, relative_sd=sd)
+        rt = rt_at_last_month(fwd_df, t_all, rt_sc)
+        for name, thr in ALTERNATIVE_RISK_THRESHOLDS.items():
+            rows.append({
+                "analysis": "perturbation_sd_x_thresholds", "month": month,
+                "relative_sd": sd, "thresholds": name, "beta_log_bound": 3.0,
+                "R0": compute_r0(params_cal, ic), "Rt_median": float(np.median(rt)),
+                "Rt_p25": float(np.percentile(rt, 25)), "Rt_p75": float(np.percentile(rt, 75)),
+                **{f"{k}_pct": v for k, v in band_fractions_pct(rt, thr).items()},
+            })
+    for bound in SENSITIVITY_BETA_LOG_BOUNDS:
+        calib = calibrate_ode_to_monthly(params_table3, ic, t_end, train_df, beta_log_bound=bound)
+        rt_sc = run_rt_ensemble(calib["params"], ic, t_all, relative_sd=0.12)
+        rt = rt_at_last_month(fwd_df, t_all, rt_sc)
+        comps = compute_r0_components(calib["params"], ic)
+        rows.append({
+            "analysis": "calibration_bound", "month": month,
+            "relative_sd": 0.12, "thresholds": "baseline", "beta_log_bound": bound,
+            "train_log_mse": calib["train_log_mse"],
+            "multipliers_at_bound": ";".join(calib["beta_multipliers_at_bound"]),
+            "R0": comps["R0"], "R0_human_direct": comps["R0_human_direct"],
+            "R0_human_environmental": comps["R0_human_environmental"], "R0_rodent": comps["R0_rodent"],
+            "Rt_median": float(np.median(rt)),
+            "Rt_p25": float(np.percentile(rt, 25)), "Rt_p75": float(np.percentile(rt, 75)),
+            **{f"{k}_pct": v for k, v in band_fractions_pct(rt, RISK_THRESHOLDS).items()},
+        })
+    out = pd.DataFrame(rows)
+    out.to_csv(OUT_RISK / "risk_sensitivity_final_month.csv", index=False)
+    print(out.to_string(index=False))
+    return out
 
 
 def compute_monthly_risk_fractions(month_df, t_dense, rt_scenarios):
@@ -392,18 +472,12 @@ def run_risk_ensemble():
     split_day = float(train_df["month_end_day"].iloc[-1])
     t_end = simulation_horizon_days(df)
 
+    params_table3 = params
     calib = calibrate_ode_to_monthly(params, ic, t_end, train_df)
     params = calib["params"]
 
     t_all = np.linspace(0.0, t_end, max(int(t_end * 6), 1200))
-    np.random.seed(42)
-    rt_scenarios = []
-    for _ in range(N_SCENARIOS):
-        p_s = perturb_parameters(params)
-        y0 = perturb_initial_state(ic)
-        y_s = rk4_solver(monkeypox_ode, y0, t_all, p_s)
-        rt_scenarios.append(calculate_rt(y_s, p_s, ic))
-    rt_scenarios = np.asarray(rt_scenarios)
+    rt_scenarios = run_rt_ensemble(params, ic, t_all, relative_sd=0.12)
 
     hist_frac = compute_monthly_risk_fractions(train_df, t_all, rt_scenarios)
     fwd_frac = compute_monthly_risk_fractions(fwd_df, t_all, rt_scenarios)
@@ -438,7 +512,13 @@ def run_risk_ensemble():
 
     report = {
         "n_scenarios": N_SCENARIOS,
+        "rt_definition": "R_t = R0_human * S_h(t) / N_h(t)",
         "r0_baseline": compute_r0(params, ic),
+        "r0_components_calibrated": compute_r0_components(params, ic),
+        "r0_components_table3": compute_r0_components(params_table3, ic),
+        "calibration_beta_multipliers": calib["beta_multipliers"],
+        "calibration_beta_multipliers_at_bound": calib["beta_multipliers_at_bound"],
+        "forward_last_month_rt_quantiles": rt_quantiles(fwd_df, t_all, rt_scenarios),
         "risk_thresholds": [
             {"label": label, "lower": low, "upper": None if np.isinf(high) else high}
             for low, high, label in RISK_THRESHOLDS
@@ -448,6 +528,7 @@ def run_risk_ensemble():
         "forward_last_month": {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in fwd_frac.iloc[-1].to_dict().items()} if len(fwd_frac) else {},
     }
     save_json(OUT_RISK / "scenario_risk_report.json", report)
+    run_risk_sensitivity(params_table3, params, ic, train_df, fwd_df, t_end, t_all, rt_scenarios)
     print(json.dumps(report, indent=2))
 
     _apply_figure_descriptions()

@@ -5,6 +5,14 @@ Tier 3 validation: 300 lognormal perturbations of transmission-related parameter
 (β₁–β₄, α_h, α_r, ω₁, ω₂) and initial states. Each scenario is integrated with RK4;
 daily R_t is mapped to ordinal risk bands and summarized as monthly fractions.
 
+R_t definition (revised): R_t = R0_human * S_h(t) / N_h(t), where
+R0_human = direct human-to-human term + environmental term of the next-generation
+matrix. R0 = max(R0_human, R0_rodent) because the next-generation matrix is
+block-triangular (rodents infect humans, not vice versa). The earlier version also
+multiplied R_t by the ratio of the current to the initial force of infection,
+which inflated R_t about five-fold and placed 100% of forward scenarios in the
+very-high band.
+
 R_t risk bands (legend on each figure):
   Very low   : R_t < 0.5
   Low        : 0.5 ≤ R_t < 1.0
@@ -30,7 +38,11 @@ Data tables
 -----------
 historical_monthly_Rt_risk_ensemble_fractions.csv
 forward_monthly_Rt_risk_ensemble_fractions.csv
-scenario_risk_report.json
+scenario_risk_report.json  (R0 components for Table 3 and calibrated parameters,
+                            calibration multipliers and bound flags, final-month R_t quantiles)
+risk_sensitivity_final_month.csv  (May 2026 band fractions vs. perturbation spread
+                            0.06/0.12/0.25, baseline/narrow/wide thresholds, and
+                            calibration bounds exp(+/-1, 2, 3, 5) on beta1-beta3)
 
 Note: Panels report scenario heterogeneity under parameter uncertainty, not
 validated national mpox risk tiers. Regenerate with:
